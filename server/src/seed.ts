@@ -2,6 +2,7 @@
 // Run with: npm run seed (from the server directory)
 
 import pool from "./db.js";
+import { logError } from "./lib/logError.js";
 import { benchmarkSources, benchmarks, validateCutoffData } from "./data/admissions2025.js";
 
 async function seed() {
@@ -132,6 +133,6 @@ async function seed() {
 }
 
 seed().catch((err) => {
-  console.error("Seed failed:", err);
+  logError("seed", err);
   process.exit(1);
 });

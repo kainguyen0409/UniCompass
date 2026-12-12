@@ -3,6 +3,7 @@
 // PUT  /api/progress — update only the supplied fields
 
 import { Router } from "express";
+import { logError } from "../lib/logError.js";
 import pool from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import { validateProgressUpdate } from "../lib/validation.js";
@@ -42,7 +43,7 @@ router.get("/", async (req, res) => {
       }
     });
   } catch (err) {
-    console.error("Get progress error:", err);
+    logError("get_progress", err);
     res.status(500).json({ error: "Chưa tải được tiến độ. Bạn thử lại nhé." });
   }
 });
@@ -102,7 +103,7 @@ router.put("/", async (req, res) => {
     }
     res.json({ ok: true });
   } catch (err) {
-    console.error("Update progress error:", err);
+    logError("update_progress", err);
     res.status(500).json({ error: "Chưa lưu được tiến độ. Bạn thử lại nhé." });
   }
 });

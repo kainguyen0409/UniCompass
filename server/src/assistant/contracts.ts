@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { env } from "../env.js";
 
 export const routeSchema = z.enum(["all", "thpt", "hsa", "sat"]);
 export const requestSchema = z.object({
@@ -15,18 +16,13 @@ export const answerSchema = z.object({
 export class AssistantError extends Error {
   constructor(public status: number, message: string, public retryAfter?: number) { super(message); }
 }
-export function positiveEnv(name: string, fallback: number) {
-  const value = Number(process.env[name] ?? fallback);
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`Invalid ${name}`);
-  return value;
-}
 export function config() {
   return {
-    enabled: process.env.AI_ENABLED === "true" && !!process.env.GROQ_API_KEY,
-    model: process.env.AI_MODEL || "openai/gpt-oss-120b",
-    timeout: positiveEnv("AI_REQUEST_TIMEOUT_MS", 45000),
-    maxOutput: positiveEnv("AI_MAX_OUTPUT_TOKENS", 4096),
+    enabled: env.AI_ENABLED,
+    model: env.AI_MODEL,
+    timeout: env.AI_REQUEST_TIMEOUT_MS,
+    maxOutput: env.AI_MAX_OUTPUT_TOKENS,
     // Conservative byte bound also bounds token count for UTF-8 byte tokenizers.
-    maxInput: positiveEnv("AI_MAX_INPUT_BYTES", 40000)
+    maxInput: env.AI_MAX_INPUT_BYTES
   };
 }

@@ -6,6 +6,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import pool from "../db.js";
 import { JWT_SECRET, requireAuth } from "../middleware/auth.js";
+import { logError } from "../lib/logError.js";
 import { validateCredentials, validateRegistration } from "../lib/validation.js";
 
 const router = Router();
@@ -55,7 +56,7 @@ router.post("/register", async (req, res) => {
       res.status(409).json({ error: "Email đã được đăng ký" });
       return;
     }
-    console.error("Register error:", err);
+    logError("register", err);
     res.status(500).json({ error: "Chưa tạo được tài khoản. Bạn thử lại nhé." });
   }
 });
@@ -90,7 +91,7 @@ router.post("/login", async (req, res) => {
     const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: "7d" });
     res.json({ token, user: { id: user.id, name: user.name, grade: user.grade } });
   } catch (err) {
-    console.error("Login error:", err);
+    logError("login", err);
     res.status(500).json({ error: "Chưa đăng nhập được. Bạn thử lại nhé." });
   }
 });
@@ -110,7 +111,7 @@ router.get("/me", requireAuth, async (req, res) => {
     const user = result.rows[0];
     res.json({ id: user.id, name: user.name, grade: user.grade });
   } catch (err) {
-    console.error("Me error:", err);
+    logError("account", err);
     res.status(500).json({ error: "Chưa tải được tài khoản. Bạn thử lại nhé." });
   }
 });

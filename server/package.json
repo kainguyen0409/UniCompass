@@ -8,8 +8,8 @@
     "seed": "tsx src/seed.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "start": "node dist/index.js",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "start": "NODE_ENV=production node dist/index.js",
+    "test": "node --import tsx --import ./tests/setup.mjs --test tests/*.test.ts",
     "ai:verify": "node --import tsx src/assistant/verify.ts"
   },
   "dependencies": {

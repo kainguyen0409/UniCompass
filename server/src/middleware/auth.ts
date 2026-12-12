@@ -3,14 +3,9 @@
 
 import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { env, requireJwtSecret } from "../env.js";
 
-const JWT_SECRET = process.env.JWT_SECRET || "lo-trinh-dev-secret";
-
-if (process.env.NODE_ENV === "production" && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)) {
-  throw new Error("Set JWT_SECRET to a private random value of at least 32 characters before starting production.");
-}
-
-export { JWT_SECRET };
+export const JWT_SECRET = requireJwtSecret(env.JWT_SECRET);
 
 // Extend Express Request to include userId
 declare global {
@@ -31,7 +26,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 
   try {
     const token = header.split(" ")[1];
-    const payload = jwt.verify(token, JWT_SECRET);
+    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
     if (typeof payload === "string" || !Number.isInteger(payload.userId) || payload.userId < 1) {
       res.status(401).json({ error: "Phiên đăng nhập không hợp lệ. Bạn đăng nhập lại nhé." });
       return;

@@ -2,6 +2,7 @@
 // GET /api/milestones — returns all milestones, optionally filtered by route
 
 import { Router } from "express";
+import { logError } from "../lib/logError.js";
 import { readMilestones } from "../services/milestones.js";
 
 const router = Router();
@@ -17,7 +18,7 @@ router.get("/", async (req, res) => {
     const milestones = await readMilestones(route as string | undefined);
     res.json(milestones);
   } catch (err) {
-    console.error("Milestones error:", err);
+    logError("milestones", err);
     res.status(500).json({ error: "Chưa tải được lộ trình. Bạn thử lại nhé." });
   }
 });

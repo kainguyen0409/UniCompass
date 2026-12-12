@@ -3,6 +3,7 @@
 // GET /api/sources/:id — get a single source
 
 import { Router } from "express";
+import { logError } from "../lib/logError.js";
 import pool from "../db.js";
 import { readSources, toSource } from "../services/sources.js";
 
@@ -16,7 +17,7 @@ router.get("/", async (_req, res) => {
     const sources = await readSources();
     res.json(sources);
   } catch (err) {
-    console.error("Sources error:", err);
+    logError("sources", err);
     res.status(500).json({ error: "Chưa tải được nguồn dữ liệu. Bạn thử lại nhé." });
   }
 });
@@ -30,7 +31,7 @@ router.get("/:id", async (req, res) => {
     }
     res.json(toSource(result.rows[0]));
   } catch (err) {
-    console.error("Source detail error:", err);
+    logError("source_detail", err);
     res.status(500).json({ error: "Chưa tải được nguồn dữ liệu. Bạn thử lại nhé." });
   }
 });

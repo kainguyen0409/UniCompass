@@ -39,7 +39,7 @@ Guests can explore without an account. The guest demo starts with two completed 
 
 ### Prerequisites
 
-- Node.js 20+ and npm.
+- Node.js 20.12+ with `util.parseEnv` and npm. Use a supported Node.js LTS release for deployment.
 - A running PostgreSQL instance, with `createdb` and `psql` available in your terminal.
 - A PostgreSQL role that can create the local database and its tables. By default, the app connects using your operating-system username.
 
@@ -52,6 +52,9 @@ Download or clone this repository, open its root directory in a terminal, and ru
 npm ci
 npm --prefix client ci
 npm --prefix server ci
+
+# Generate a private signing key for this checkout
+npm run env:init
 
 # Create the local database, apply the schema, and load demo data
 npm run db:setup
@@ -69,11 +72,15 @@ The frontend proxies `/api` requests to port `3001`. It requires port `5173` to 
 
 ## Configuration
 
-Environment variables are read from the shell. **`.env` files are not loaded automatically.** Set any database overrides before seeding or starting the API.
+Run `npm run env:init` once per checkout. It creates a Git-ignored `server/.env` from [the example](server/.env.example) with an owner-only file mode and a random 32-byte signing key. It leaves an existing file untouched. Keep this plaintext file private. Anyone who can read it can use the credentials inside.
+
+The API, seeder and Groq verifier read `server/.env` in development, including when `NODE_ENV` is unset. Shell settings take precedence. Restart the process after edits. Tests and production skip the file. The `db:setup` command runs PostgreSQL tools directly, so export any connection overrides they need in your shell.
+
+The API checks its settings before listening. It reports invalid variable names without printing their values. Seeding and AI verification do not require a signing key. Automated tests generate a temporary key.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string | Unset; uses the settings below |
+| `DATABASE_URL` | PostgreSQL connection string | Unset, uses the settings below |
 | `PGHOST` | PostgreSQL host | `localhost` |
 | `PGPORT` | PostgreSQL port | `5432` |
 | `PGUSER` | PostgreSQL role | Operating-system username |
@@ -81,22 +88,28 @@ Environment variables are read from the shell. **`.env` files are not loaded aut
 | `PGDATABASE` | Database name | `lo_trinh` |
 | `PORT` | API listening port | `3001` |
 | `CLIENT_ORIGIN` | Allowed browser origin for CORS | `http://localhost:5173` |
-| `JWT_SECRET` | Secret used to sign authentication tokens | Development fallback; required in production |
+| `JWT_SECRET` | Private random signing key with at least 32 characters and no whitespace | Required for every API start |
 
 If you change the API port during development, also update the proxy target in [`client/vite.config.ts`](client/vite.config.ts).
 
 
 ### Run the production build
 
-After configuring and seeding the database, build both applications and start the server:
+For a local smoke test of the production build, use a temporary signing key in the server process only.
 
 ```bash
 npm run build
-export JWT_SECRET="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
-npm start
+JWT_SECRET="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')" npm start
 ```
 
-`npm start` enables production mode and serves both the built frontend and API at [localhost:3001](http://localhost:3001) by default. Production startup requires a private `JWT_SECRET` of at least 32 characters. For a deployment, store a persistent secret in the hosting environment and set `CLIENT_ORIGIN` to the frontend’s origin.
+`npm start` and `npm --prefix server start` both enable production mode. Express serves the built frontend and API at [localhost:3001](http://localhost:3001) by default.
+
+For a deployment, configure the backend through the hosting provider’s secret manager.
+
+- Generate a separate random `JWT_SECRET` once and share it across backend instances and restarts. Changing it invalidates existing sessions, including those signed with the old development fallback.
+- Set `DATABASE_URL` or the PostgreSQL settings for the production database. Use an encrypted connection and set `CLIENT_ORIGIN` to the frontend’s HTTPS origin without a path.
+- Supply `GROQ_API_KEY` only to the backend when using the assistant. Keep all credentials out of the client, build arguments, and `VITE_*` variables. This client disables Vite’s automatic exposure of environment variables.
+- If starting Node directly, set `NODE_ENV=production` in the host environment. Exclude local `.env` files from deployment packages.
 
 ## Data and scope
 
@@ -139,6 +152,7 @@ Run these from the repository root:
 
 | Command | Purpose |
 | --- | --- |
+| `npm run env:init` | Create `server/.env` and a random local signing key if the file is absent |
 | `npm run dev` | Start the frontend and API together |
 | `npm run dev:client` | Start only the frontend |
 | `npm run dev:server` | Start only the API |
@@ -166,7 +180,7 @@ When adding or correcting a record:
 
 “Hỏi UniCompass” uses the official OpenAI TypeScript SDK against Groq's Responses API (`https://api.groq.com/openai/v1`), model `openai/gpt-oss-120b`, and Zod validation. There is no LangChain dependency. Inference runs on Groq; React, Express, and PostgreSQL run locally. The assistant is **disabled by default pending live verification**.
 
-Keep the key on the server. In macOS zsh, enter it without displaying it or putting it in shell history:
+Keep the key on the server. Add it to the private `server/.env` for local use, or enter it in macOS zsh without displaying it or putting it in shell history.
 
 ```zsh
 read -s 'GROQ_API_KEY?Groq API key: '; echo
@@ -215,7 +229,7 @@ Pilot quotas: one active request per account, two globally, 20 requests per acco
 
 Troubleshooting:
 
-- **Disabled:** Check both `AI_ENABLED=true` and `GROQ_API_KEY` in the process starting Express. Exporting a key in another terminal or adding a `.env` file does not configure an already running process.
+- The assistant stays disabled unless `AI_ENABLED=true`. Enabling it without a valid, nonblank `GROQ_API_KEY` blocks startup. Restart Express after changing the shell or development file.
 - **429:** Wait for the returned retry interval; this may be a local pilot quota or Groq account quota. There are no automatic retries.
 - **504:** The request exceeded the deadline. Try a narrower question; verify PostgreSQL and Groq connectivity.
 - **502:** Provider failure, incomplete output, or invalid references. Use the live verifier and request ID to investigate; do not disable validation.

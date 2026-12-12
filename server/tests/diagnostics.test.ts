@@ -11,3 +11,7 @@ test('verification reports actionable provider errors without credentials or hea
  assert.ok(!JSON.stringify(result).includes('Bearer token'));
  assert.ok(!('headers' in result));
 });
+test('verification errors redact PostgreSQL connection strings and the signing key', () => {
+ const result = verificationError({message:`Error postgresql://user:private-value@example.org/db ${process.env.JWT_SECRET}`});
+ assert.equal(result.message,'Error [REDACTED] [REDACTED]');
+});

@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { env } from "../env.js";
 import { asksAboutRoadmap, roadmapRoute } from "./roadmap.js";
 import { z } from "zod";
 import type { ResponseCreateParamsNonStreaming, ResponseInput, Response } from "openai/resources/responses/responses.js";
@@ -9,8 +10,8 @@ import { buildEvidence, searchResult, type Evidence } from "./evidence.js";
 
 export type ModelCall = (request: ResponseCreateParamsNonStreaming, signal: AbortSignal) => Promise<Response>;
 export function groqModel(): ModelCall {
-  if (!process.env.GROQ_API_KEY) throw new AssistantError(503, "Trợ lý chưa được cấu hình.");
-  const client = new OpenAI({ apiKey: process.env.GROQ_API_KEY, baseURL: "https://api.groq.com/openai/v1", maxRetries: 0 });
+  if (!env.GROQ_API_KEY) throw new AssistantError(503, "Trợ lý chưa được cấu hình.");
+  const client = new OpenAI({ apiKey: env.GROQ_API_KEY, baseURL: "https://api.groq.com/openai/v1", maxRetries: 0, logLevel: "off" });
   return (request, signal) => client.responses.create(request, { signal });
 }
 const guidance = `Bạn là Hỏi UniCompass, trợ lý tuyển sinh tiếng Việt. Chỉ có dữ liệu lưu trữ 2025, một phần danh mục UET, NEU, HUST, FTU.

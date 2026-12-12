@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "scripts": {
+    "env:init": "node server/scripts/init-env.mjs",
     "dev": "concurrently --kill-others \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "cd server && npm run dev",
     "dev:client": "cd client && npm run dev",
@@ -10,7 +11,7 @@
     "db:seed": "cd server && npm run seed",
     "test": "npm --prefix client test && npm --prefix server test",
     "build": "npm --prefix client run build && npm --prefix server run build",
-    "start": "NODE_ENV=production npm --prefix server start"
+    "start": "npm --prefix server start"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"

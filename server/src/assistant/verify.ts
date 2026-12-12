@@ -6,8 +6,9 @@ import { writeFile } from 'node:fs/promises';
 import { groqModel, runAssistant, structuredInstructions } from './agent.js';
 import { config } from './contracts.js';
 import pool from '../db.js';
+import { env } from '../env.js';
 import { verificationError } from './diagnostics.js';
-const output = process.env.AI_EVAL_REPORT || '/tmp/unicompass-ai-evaluation.json';
+const output = env.AI_EVAL_REPORT;
 const results: unknown[] = [];
 const paced = process.argv.includes('--paced');
 let quotaWaitMs = 0;
@@ -115,9 +116,10 @@ try {
    if (i===0) previous = [{role:'user',content:message},{role:'assistant',content:result.answer.sections.map(s=>s.text).join('\n')}];
    console.log(`PASS schema/references ${i+1}/20 (${Date.now()-start} ms)`);
   } catch (error) {
-   const status = (error as {status?:number}).status;
-   results.push({scenario:i+1,message,passed:false,durationMs:Date.now()-start,quotaWaitMs:quotaWaitMs-waitBefore,error:verificationError(error),status});
-   console.error(`FAIL ${i+1}/20${status?` HTTP ${status}`:''}`, verificationError(error));
+   const failure = verificationError(error);
+   const {status} = failure;
+   results.push({scenario:i+1,message,passed:false,durationMs:Date.now()-start,quotaWaitMs:quotaWaitMs-waitBefore,error:failure,status});
+   console.error(`FAIL ${i+1}/20${status?` HTTP ${status}`:''}`, failure);
    if (status===429) {console.error('Stopping to respect provider quota.');break;}
   }
  }
@@ -126,7 +128,8 @@ try {
  if(results.length!==20 || results.some((r:any)=>!r.passed)) process.exitCode=1;
  }
 } catch(error) {
- console.error(process.env.GROQ_API_KEY ? `Live verification failed (${(error as any).status ?? 'compatibility/assertion'}). AI remains disabled.` : 'GROQ_API_KEY is missing. Run this command in the terminal where you exported it.');
- if (process.env.GROQ_API_KEY) console.error(JSON.stringify({ stage, ...verificationError(error) }, null, 2));
+ const failure = verificationError(error);
+ console.error(env.GROQ_API_KEY ? `Live verification failed (${failure.status ?? 'compatibility/assertion'}). AI remains disabled.` : 'GROQ_API_KEY is missing. Set it in the shell or in server/.env for local verification.');
+ if (env.GROQ_API_KEY) console.error(JSON.stringify({ stage, ...failure }, null, 2));
  process.exitCode=1;
 } finally { await pool.end(); }

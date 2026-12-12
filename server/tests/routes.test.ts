@@ -73,12 +73,16 @@ test("a deleted account cannot read or save progress with an old token", async (
 test("registration rolls back the user if creating progress fails and releases the connection", async (t) => {
   const statements: string[] = [];
   let released = false;
-  t.mock.method(console, "error", () => {});
+  const log = t.mock.method(console, "error", () => {});
   t.mock.method(pool, "query", async () => ({ rows: [] }));
   t.mock.method(pool, "connect", async () => ({
     query: async (sql: string) => {
       statements.push(sql);
-      if (sql.startsWith("INSERT INTO user_progress")) throw new Error("Simulated database failure");
+      if (sql.startsWith("INSERT INTO user_progress")) {
+        throw Object.assign(new Error("Simulated database failure with a password"), {
+          code: "28P01", detail: "private email", headers: { authorization: "private token" }
+        });
+      }
       return { rows: [{ id: 1, name: "Minh", grade: null }] };
     },
     release: () => { released = true; }
@@ -87,10 +91,20 @@ test("registration rolls back the user if creating progress fails and releases t
     email: "minh@example.com", password: "Example1", name: "Minh"
   });
   assert.equal(response.status, 500);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    [JSON.stringify({ event: "server_error", operation: "register", code: "28P01" })]
+  ]);
+  assert.doesNotMatch(JSON.stringify(response.body), /password|private/);
   assert.equal(statements[0], "BEGIN");
   assert.equal(statements.at(-1), "ROLLBACK");
   assert.ok(!statements.includes("COMMIT"));
   assert.equal(released, true);
+});
+
+test("unexpected database error codes and details stay out of logs", t => {
+  const log = t.mock.method(console, "error", () => {});
+  pool.emit("error", Object.assign(new Error("private connection string"), { code: "sensitive value" }));
+  assert.deepEqual(log.mock.calls[0].arguments, [JSON.stringify({ event: "server_error", operation: "database_pool" })]);
 });
 
 test("a registration race reports the duplicate email and releases the connection", async (t) => {
@@ -117,9 +131,13 @@ test("login finds an existing mixed-case email using a normalized lookup", async
     assert.deepEqual(values, ["minh@example.com"]);
     return { rows: [{ id: 1, password_hash: hash, name: "Minh", grade: "12" }] };
   });
-  assert.equal((await request(authRouter, "POST", "/login", {
+  const response = await request(authRouter, "POST", "/login", {
     email: "  Minh@Example.COM  ", password: "Example1"
-  })).status, 200);
+  });
+  assert.equal(response.status, 200);
+  const claims = jwt.verify(response.body.token, JWT_SECRET, { algorithms: ["HS256"] });
+  assert.ok(typeof claims === "object" && claims.userId === 1);
+  assert.ok(!JSON.stringify(response.body).includes(JWT_SECRET));
 });
 
 test("registration stores normalized fields and commits both records", async (t) => {
