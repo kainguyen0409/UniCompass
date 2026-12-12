@@ -21,15 +21,28 @@ export async function readStudent(userId: number): Promise<Student> {
 export const normalize = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().trim();
 export const programKey = (b: Benchmark) => JSON.stringify([b.universityId, b.programId, b.campus, b.cycle, b.admissionRound]);
 const idList = (allowed: string[]) => z.array(z.string().refine(id => allowed.includes(id))).max(12);
+const moreLookups = z.boolean().optional();
 const schemas = {
-  search_programs: z.object({ query: z.string().max(200), universityIds: idList(universities.map(x => x.id)), categoryIds: idList(categories.map(x => x.id)), useSavedInterests: z.boolean() }).strict(),
-  get_program_details: z.object({ programRef: z.string().max(600) }).strict(),
-  get_my_roadmap: z.object({ route: routeSchema }).strict(),
-  get_sources: z.object({ sourceIds: z.array(z.string().max(50)).min(1).max(12) }).strict()
+  search_programs: z.object({ query: z.string().max(200), universityIds: idList(universities.map(x => x.id)), categoryIds: idList(categories.map(x => x.id)), useSavedInterests: z.boolean(), moreLookups }).strict(),
+  get_program_details: z.object({ programRef: z.string().max(600), moreLookups }).strict(),
+  get_my_roadmap: z.object({ route: routeSchema, moreLookups }).strict(),
+  get_sources: z.object({ sourceIds: z.array(z.string().max(50)).min(1).max(12), moreLookups }).strict()
 };
+// Zod orders the fields. Search terms and ID filters are sets, but program references are opaque.
+function lookupKey(name: string, data: z.infer<(typeof schemas)[keyof typeof schemas]>) {
+  const { moreLookups, ...args } = data;
+  const sorted = (items: string[]) => [...new Set(items)].sort();
+  if ("query" in args) {
+    args.query = sorted(normalize(args.query).split(/\s+/)).join(" ");
+    args.universityIds = sorted(args.universityIds);
+    args.categoryIds = sorted(args.categoryIds);
+  }
+  if ("sourceIds" in args) args.sourceIds = sorted(args.sourceIds);
+  return JSON.stringify([name, args]);
+}
 const descriptions = {
   search_programs: "Tìm chương trình trong dữ liệu 2025. Dùng categoryIds computing cho CNTT; query chỉ chứa từ có trong tên/mã/trường. Danh sách rỗng không giới hạn. Trả tối đa 12 kết quả; thu hẹp tìm kiếm nếu có nhiều hơn.",
-  get_program_details: "Lấy đầy đủ phương thức và điểm chuẩn của một programRef do search_programs trả về.",
+  get_program_details: "Chỉ dùng khi cần đọc phương thức hoặc điểm của một programRef để chọn lần tra cứu kế tiếp. search_programs đã lưu điểm cho câu trả lời.",
   get_my_roadmap: "Tra cứu quy trình, số bước, các mốc xét tuyển đại học và tiến độ của người đang đăng nhập. Dùng cho câu hỏi chung như Có bao nhiêu bước để xét tuyển đại học, không chỉ câu hỏi về tiến độ cá nhân. route=all nếu không nêu phương thức. Đây là các mốc UniCompass lưu cho 2025, không phải số bước bắt buộc chung cho mọi trường. Không suy ra hạn sắp tới từ ngày hiện tại.",
   get_sources: "Đọc metadata nguồn đã lưu. Không tải hoặc đọc toàn văn trang web."
 };
@@ -38,6 +51,7 @@ export const toolDefinitions = Object.entries(schemas).map(([name, schema]) => (
   parameters: z.toJSONSchema(schema), strict: false
 }));
 export function createTools(student: Student, db: Readers = readers) {
+  const seen = new Set<string>();
   const programs = new Map<string, Benchmark[]>();
   const milestones = new Map<string, Milestone>();
   const sources = new Map<string, Source>();
@@ -56,6 +70,9 @@ export function createTools(student: Student, db: Readers = readers) {
       if (!Object.hasOwn(schemas, name)) throw new AssistantError(502, "Công cụ được yêu cầu không hợp lệ.");
       const args = schemas[name as keyof typeof schemas].safeParse(raw);
       if (!args.success) return { error: "Invalid arguments. Use the declared tool schema and catalog IDs." };
+      const key = lookupKey(name, args.data);
+      if (seen.has(key)) return { duplicate: true };
+      seen.add(key);
       if (name === "search_programs") {
         const a = schemas.search_programs.parse(raw);
         allBenchmarks ??= await db.benchmarks();

@@ -34,13 +34,28 @@ test('deleted accounts are rejected using authenticated ID', async t => {
  t.mock.method(pool, 'query', async (_sql: string, args: unknown[]) => { assert.deepEqual(args, [7]); return { rows: [] }; });
  await assert.rejects(readStudent(7), (e: any) => e.status === 401);
 });
+test('one successful search goes straight to a structured answer and preserves follow-up context', async () => {
+ const history = [{ role: 'user' as const, content: 'Tìm ngành CS tại UET' }, { role: 'assistant' as const, content: 'Công nghệ thông tin.' }];
+ const requests: any[] = [];
+ const result = await runAssistant({message:'Ngành này có những phương thức nào?', history}, student, new AbortController().signal, async p => {
+  requests.push(p);
+  return { ...response(p.tools ? [call('search_programs', search)] : []), usage: {input_tokens: 100, output_tokens: 10} };
+ }, db);
+ assert.deepEqual(result.metrics, {calls:2, inputTokens:200, outputTokens:20, tools:['search_programs']});
+ assert.deepEqual(result.answer.programs[0].records, rows);
+ assert.deepEqual(requests[0].input.slice(0,2), history);
+ assert.deepEqual(requests[1].input.slice(0,-1), requests[0].input);
+ assert.equal(requests[1].tools, undefined);
+ assert.equal(requests[1].text.format.type, 'json_schema');
+});
 test('dependent Responses calls retain matching outputs and final output is separate', async () => {
  const requests: any[] = [];
  const model: ModelCall = async p => {
   requests.push(structuredClone(p));
-  if (requests.length === 1) return response([call('search_programs', search)]);
-  if (requests.length === 2) return response([call('get_program_details', { programRef: programKey(rows[0]) }, 'call2')]);
-  return requests.length === 3 ? response() : response([], answer);
+  if (requests.length === 1) return response([call('search_programs', { ...search, moreLookups:true })]);
+  if (requests.length === 2) return response([call('get_program_details', { programRef: programKey(rows[0]), moreLookups:true }, 'call2')]);
+  if (requests.length === 3) return response([call('get_sources', {sourceIds:['s1'], moreLookups:false}, 'call3')]);
+  return response([], answer);
  };
  const result = await runAssistant(request, student, new AbortController().signal, model, db);
  assert.equal(result.metrics.calls, 4);
@@ -53,6 +68,34 @@ test('dependent Responses calls retain matching outputs and final output is sepa
  assert.equal(requests[3].text.format.type, 'json_schema');
  assert.ok(requests.every(p => !('store' in p) && !('previous_response_id' in p)));
 });
+test('normalized duplicate lookups stop even if another round is requested', async () => {
+ let n = 0;
+ const result = await runAssistant(request, student, new AbortController().signal, async p => {
+  if (!p.tools) return response();
+  const args = ++n === 1 ? { ...search, universityIds:['uet','neu'] }
+    : { useSavedInterests:false, categoryIds:[], universityIds:['neu','uet','uet'], query:' Nghệ   CÔNG ' };
+  return response([call('search_programs', {...args, moreLookups:true}, String(n))]);
+ }, db);
+ assert.equal(result.metrics.calls, 3);
+ assert.deepEqual(result.metrics.tools, ['search_programs']);
+});
+test('bad arguments and empty results each allow one correction per turn', async () => {
+ for (const first of [{...search, universityIds:['unknown']}, {...search, query:'absent'}]) {
+  let n = 0;
+  const result = await runAssistant(request, student, new AbortController().signal, async p => {
+   if (!p.tools) return response();
+   return response([call('search_programs', ++n === 1 ? first : search, String(n))]);
+  }, db);
+  assert.equal(result.metrics.calls, 3);
+  assert.deepEqual(result.answer.programs[0].records, rows);
+ }
+ let n = 0;
+ const result = await runAssistant(request, student, new AbortController().signal, async p => {
+  if (!p.tools) return response([], {sections:[{text:'Chưa có dữ liệu.',sourceIds:[]}],programRefs:[],milestoneIds:[]});
+  return response([call('search_programs', {...search,query:'missing'+(++n),moreLookups:true}, String(n))]);
+ }, db);
+ assert.equal(result.metrics.calls, 3);
+});
 test('unknown references and malformed or incomplete provider responses fail closed', async () => {
  for (const bad of [{ ...answer, programRefs: ['fake'] }, { ...answer, sections: [{ text: 'Fake', sourceIds: ['fake'] }] }, { ...answer, milestoneIds: ['fake'] }, {}]) {
   let n = 0;
@@ -62,7 +105,9 @@ test('unknown references and malformed or incomplete provider responses fail clo
 });
 test('tool loop stops at four retrieval requests and four executions', async () => {
  let n = 0;
- const result = await runAssistant(request, student, new AbortController().signal, async () => ++n <= 4 ? response([call('search_programs', search, `${n}`)]) : response(), db);
+ const queries = ['cong', 'nghe', 'cs', 'uet'];
+ const result = await runAssistant(request, student, new AbortController().signal, async p => p.tools
+   ? response([call('search_programs', {...search,query:queries[n++],moreLookups:true}, String(n))]) : response(), db);
  assert.equal(result.metrics.calls, 5); assert.equal(result.metrics.tools.length, 4);
  await assert.rejects(runAssistant(request, student, new AbortController().signal, async () => response(Array.from({length: 5}, (_, i) => call('search_programs', search, `${i}`))), db));
 });
@@ -124,4 +169,14 @@ test('roadmap fallback preserves missing data and respects an explicit route', a
   return response([],{sections:[{text:'Chưa có mốc HSA trong dữ liệu.',sourceIds:[]}],programRefs:[],milestoneIds:[]});
  },{...db,milestones:async route => {assert.equal(route,'hsa');return [];}});
  assert.equal(result.answer.milestones.length,0);
+});
+
+test('an explicit roadmap lookup goes straight to the answer even when no milestones exist', async () => {
+ let reads = 0;
+ const result = await runAssistant({message:'Lộ trình HSA có mấy bước?', history:[]},student,new AbortController().signal,async p =>
+  p.tools ? response([call('get_my_roadmap', {route:'hsa'})])
+    : response([],{sections:[{text:'Chưa có mốc.',sourceIds:[]}],programRefs:[],milestoneIds:[]}),
+  {...db,milestones:async () => { reads++; return []; }});
+ assert.equal(reads, 1);
+ assert.equal(result.metrics.calls, 2);
 });
