@@ -5,6 +5,7 @@ import { readBenchmarks } from "../services/benchmarks.js";
 import { readMilestones } from "../services/milestones.js";
 import { readSources } from "../services/sources.js";
 import { AssistantError, routeSchema } from "./contracts.js";
+import { balancedPrograms, cutoff, milestoneEvidence, programSummary, searchResult, sourceEvidence } from "./evidence.js";
 
 export const readers = { benchmarks: readBenchmarks, milestones: readMilestones, sources: readSources };
 export type Readers = typeof readers;
@@ -22,10 +23,14 @@ export const normalize = (s: string) => s.normalize("NFD").replace(/[\u0300-\u03
 export const programKey = (b: Benchmark) => JSON.stringify([b.universityId, b.programId, b.campus, b.cycle, b.admissionRound]);
 const idList = (allowed: string[]) => z.array(z.string().refine(id => allowed.includes(id))).max(12);
 const moreLookups = z.boolean().optional();
+const detailLevel = z.enum(["summary", "details"]).optional();
 const schemas = {
-  search_programs: z.object({ query: z.string().max(200), universityIds: idList(universities.map(x => x.id)), categoryIds: idList(categories.map(x => x.id)), useSavedInterests: z.boolean(), moreLookups }).strict(),
+  search_programs: z.object({
+    query: z.string().max(200), universityIds: idList(universities.map(x => x.id)),
+    categoryIds: idList(categories.map(x => x.id)), useSavedInterests: z.boolean(), detailLevel, moreLookups
+  }).strict(),
   get_program_details: z.object({ programRef: z.string().max(600), moreLookups }).strict(),
-  get_my_roadmap: z.object({ route: routeSchema, moreLookups }).strict(),
+  get_my_roadmap: z.object({ route: routeSchema, detailLevel, moreLookups }).strict(),
   get_sources: z.object({ sourceIds: z.array(z.string().max(50)).min(1).max(12), moreLookups }).strict()
 };
 // Zod orders the fields. Search terms and ID filters are sets, but program references are opaque.
@@ -36,14 +41,16 @@ function lookupKey(name: string, data: z.infer<(typeof schemas)[keyof typeof sch
     args.query = sorted(normalize(args.query).split(/\s+/)).join(" ");
     args.universityIds = sorted(args.universityIds);
     args.categoryIds = sorted(args.categoryIds);
+    args.detailLevel ??= "details";
   }
+  if ("route" in args) args.detailLevel ??= "summary";
   if ("sourceIds" in args) args.sourceIds = sorted(args.sourceIds);
   return JSON.stringify([name, args]);
 }
 const descriptions = {
-  search_programs: "Tìm chương trình trong dữ liệu 2025. Dùng categoryIds computing cho CNTT; query chỉ chứa từ có trong tên/mã/trường. Danh sách rỗng không giới hạn. Trả tối đa 12 kết quả; thu hẹp tìm kiếm nếu có nhiều hơn.",
+  search_programs: "Tìm chương trình 2025. CNTT dùng categoryIds computing. query chỉ chứa từ trong tên/mã/trường. Danh sách rỗng không giới hạn. Tối đa 12 kết quả. Dùng detailLevel=summary khi chỉ tìm danh sách, details (mặc định) cho điểm, phương thức hoặc so sánh.",
   get_program_details: "Chỉ dùng khi cần đọc phương thức hoặc điểm của một programRef để chọn lần tra cứu kế tiếp. search_programs đã lưu điểm cho câu trả lời.",
-  get_my_roadmap: "Tra cứu quy trình, số bước, các mốc xét tuyển đại học và tiến độ của người đang đăng nhập. Dùng cho câu hỏi chung như Có bao nhiêu bước để xét tuyển đại học, không chỉ câu hỏi về tiến độ cá nhân. route=all nếu không nêu phương thức. Đây là các mốc UniCompass lưu cho 2025, không phải số bước bắt buộc chung cho mọi trường. Không suy ra hạn sắp tới từ ngày hiện tại.",
+  get_my_roadmap: "Tra số bước, quy trình và tiến độ cá nhân trong lộ trình UniCompass 2025. route=all nếu không nêu phương thức. Dùng detailLevel=details cho hướng dẫn và việc cần làm, summary (mặc định) cho số bước, mốc, lịch và tiến độ.",
   get_sources: "Đọc metadata nguồn đã lưu. Không tải hoặc đọc toàn văn trang web."
 };
 export const toolDefinitions = Object.entries(schemas).map(([name, schema]) => ({
@@ -53,6 +60,10 @@ export const toolDefinitions = Object.entries(schemas).map(([name, schema]) => (
 export function createTools(student: Student, db: Readers = readers) {
   const seen = new Set<string>();
   const programs = new Map<string, Benchmark[]>();
+  const matchedPrograms = new Set<string>();
+  const detailedPrograms = new Set<string>();
+  const requestedSources = new Set<string>();
+  const roadmap = { checked: false, details: false };
   const milestones = new Map<string, Milestone>();
   const sources = new Map<string, Source>();
   let allBenchmarks: Benchmark[] | undefined;
@@ -65,7 +76,7 @@ export function createTools(student: Student, db: Readers = readers) {
     }
   }
   return {
-    programs, milestones, sources,
+    programs, milestones, sources, matchedPrograms, detailedPrograms, requestedSources, roadmap,
     async execute(name: string, raw: unknown) {
       if (!Object.hasOwn(schemas, name)) throw new AssistantError(502, "Công cụ được yêu cầu không hợp lệ.");
       const args = schemas[name as keyof typeof schemas].safeParse(raw);
@@ -73,8 +84,8 @@ export function createTools(student: Student, db: Readers = readers) {
       const key = lookupKey(name, args.data);
       if (seen.has(key)) return { duplicate: true };
       seen.add(key);
-      if (name === "search_programs") {
-        const a = schemas.search_programs.parse(raw);
+      if ("query" in args.data) {
+        const a = args.data;
         allBenchmarks ??= await db.benchmarks();
         const matches = (b: Benchmark, i: Interests) => (!i.universityIds.length || i.universityIds.includes(b.universityId)) && (!i.categoryIds.length || b.categoryIds.some((id: string) => i.categoryIds.includes(id)));
         const words = normalize(a.query).split(/\s+/).filter(Boolean);
@@ -86,27 +97,38 @@ export function createTools(student: Student, db: Readers = readers) {
           const key = programKey(b);
           groups.set(key, [...(groups.get(key) ?? []), b]);
         }
-        const selected = [...groups].slice(0, 12);
-        for (const [key, rows] of selected) programs.set(key, rows);
+        for (const key of groups.keys()) matchedPrograms.add(key);
+        const selected = balancedPrograms(groups).slice(0, 12);
+        for (const [key, rows] of selected) {
+          programs.set(key, rows);
+          if (a.detailLevel !== "summary") detailedPrograms.add(key);
+        }
         await attachSources(selected.flatMap(([, rows]) => rows.map(b => b.sourceId)));
-        return { cycle: "2025", total: groups.size, programs: selected.map(([programRef, rows]) => ({ programRef, university: rows[0].university, program: rows[0].program, code: rows[0].code, campus: rows[0].campus, sourceIds: [...new Set(rows.map(b => b.sourceId))] })) };
+        return searchResult(groups.size, selected.map(([ref, rows]) => programSummary(ref, rows)));
       }
-      if (name === "get_program_details") {
-        const { programRef } = schemas.get_program_details.parse(raw);
+      if ("programRef" in args.data) {
+        const { programRef } = args.data;
         const rows = programs.get(programRef);
-        return rows ? { programRef, records: rows } : { error: "Unknown programRef. Search programs first." };
+        if (!rows) return { error: "Unknown programRef. Search programs first." };
+        detailedPrograms.add(programRef);
+        return { programRef, records: rows.map(cutoff) };
       }
-      if (name === "get_my_roadmap") {
-        const { route } = schemas.get_my_roadmap.parse(raw);
+      if ("route" in args.data) {
+        const { route, detailLevel } = args.data;
         const rows = await db.milestones(route);
+        roadmap.checked = true;
+        roadmap.details ||= detailLevel === "details";
         const next = rows.find(m => !student.completedTaskIds.includes(m.id));
         for (const row of rows) milestones.set(row.id, { ...row, status: student.completedTaskIds.includes(row.id) ? "complete" : row.id === next?.id ? "next" : "later" });
         await attachSources(rows.flatMap(m => m.sourceIds));
-        return { cycle: "2025", route, totalMilestones: rows.length, completedMilestones: rows.filter(m => student.completedTaskIds.includes(m.id)).length, nextMilestoneId: next?.id ?? null, milestones: rows.map(m => milestones.get(m.id)) };
+        return { cycle: "2025", route, totalMilestones: rows.length, completedMilestones: rows.filter(m => student.completedTaskIds.includes(m.id)).length, nextMilestoneId: next?.id ?? null,
+          milestones: rows.map(m => milestoneEvidence(milestones.get(m.id)!, roadmap.details)) };
       }
-      const { sourceIds } = schemas.get_sources.parse(raw);
+      const sourceIds = [...new Set(args.data.sourceIds)];
       await attachSources(sourceIds);
-      return { sources: sourceIds.flatMap(id => sources.has(id) ? [sources.get(id)] : []), missingIds: sourceIds.filter(id => !sources.has(id)) };
+      for (const id of sourceIds) requestedSources.add(id);
+      return { sources: sourceIds.flatMap(id => sources.has(id) ? [sourceEvidence(sources.get(id)!, true)] : []),
+        missingIds: sourceIds.filter(id => !sources.has(id)) };
     }
   };
 }

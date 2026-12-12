@@ -10,7 +10,11 @@ import { config, requestSchema, AssistantError } from '../src/assistant/contract
 import { createLimiter } from '../src/assistant/limits.js';
 import pool from '../src/db.js';
 const student = { interests: { universityIds: [], categoryIds: [] }, completedTaskIds: ['done'] };
-const rows = [30, 150].map((scale, i) => ({ id: `b${i}`, universityId: 'uet', programId: 'cs', university: 'UET', program: 'Công nghệ thông tin', campus: 'Hà Nội', cycle: '2025', admissionRound: '1', categoryIds: ['computing'], code: 'CS', sourceId: 's1', score: i ? 100 : 27, scale }));
+const rows = [30, 150].map((scale, i) => ({
+ id: `b${i}`, universityId: 'uet', programId: 'cs', university: 'UET', program: 'Công nghệ thông tin',
+ campus: 'Hà Nội', cycle: '2025', admissionRound: '1', categoryIds: ['computing'], code: 'CS',
+ sourceId: 's1', score: i ? 100 : 27, scale, methodId: `m${i}`, methodLabel: `Method ${i}`, subjectGroups: [], note: ''
+}));
 const db = { benchmarks: async () => rows, sources: async () => [{ id: 's1', url: 'https://example.org' }], milestones: async () => [{ id: 'done', sourceIds: ['s1'] }, { id: 'next', sourceIds: ['s1'] }] } as unknown as Readers;
 const search = { query: 'cong nghe', universityIds: [], categoryIds: [], useSavedInterests: false };
 const answer = { sections: [{ text: 'Dữ liệu lưu trữ 2025.', sourceIds: ['s1'] }], programRefs: [programKey(rows[0])], milestoneIds: [] };

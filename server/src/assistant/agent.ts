@@ -5,6 +5,7 @@ import type { ResponseCreateParamsNonStreaming, ResponseInput, Response } from "
 import { categories, universities } from "../data/catalog.js";
 import { answerSchema, AssistantError, config, type ChatRequest } from "./contracts.js";
 import { createTools, readers, toolDefinitions, type Readers, type Student } from "./tools.js";
+import { buildEvidence, searchResult, type Evidence } from "./evidence.js";
 
 export type ModelCall = (request: ResponseCreateParamsNonStreaming, signal: AbortSignal) => Promise<Response>;
 export function groqModel(): ModelCall {
@@ -39,9 +40,10 @@ export async function runAssistant(request: ChatRequest, student: Student, signa
   let outputTokens = 0;
   const executedTools: string[] = [];
   const base = { model: cfg.model, reasoning: { effort: "low" as const }, max_output_tokens: cfg.maxOutput, stream: false as const };
+  const fits = (params: ResponseCreateParamsNonStreaming) => Buffer.byteLength(JSON.stringify(params), "utf8") <= cfg.maxInput;
   async function invoke(params: ResponseCreateParamsNonStreaming) {
     signal.throwIfAborted();
-    if (Buffer.byteLength(JSON.stringify(params), "utf8") > cfg.maxInput) throw new AssistantError(413, "Hội thoại quá dài. Hãy bắt đầu cuộc trò chuyện mới hoặc thu hẹp câu hỏi.");
+    if (!fits(params)) throw new AssistantError(413, "Hội thoại quá dài. Hãy bắt đầu cuộc trò chuyện mới hoặc thu hẹp câu hỏi.");
     calls++;
     const response = await model(params, signal);
     signal.throwIfAborted();
@@ -51,10 +53,22 @@ export async function runAssistant(request: ChatRequest, student: Student, signa
     return response;
   }
   const context = `Ngữ cảnh ứng dụng: ${JSON.stringify(request.context ?? {})}. Sở thích đã lưu: ${JSON.stringify(student.interests)}.`;
+  const searches = new Map<number, ReturnType<typeof searchResult>>();
   let correctionUsed = false;
-  let roadmapChecked = false;
   for (let round = 0; round < 4; round++) {
-    const response = await invoke({ ...base, instructions: `${instructions}\n${context}`, input: [...input], tools: toolDefinitions });
+    const retrieval = { ...base, instructions: `${instructions}\n${context}`, input: [...input], tools: toolDefinitions };
+    // Long conversations can exhaust the budget during a dependent lookup too.
+    // Shrink only search outputs, preserving the IDs paired with each tool call.
+    for (const [index, {total, programs}] of searches) {
+      const item = retrieval.input[index];
+      if (item.type !== "function_call_output") continue;
+      const minimum = new Set(programs.map(p => p.university)).size;
+      for (let count = programs.length; count > minimum && !fits(retrieval); count--) {
+        const sample = searchResult(total, programs.slice(0, count - 1));
+        retrieval.input[index] = { ...item, output: JSON.stringify(sample) };
+      }
+    }
+    const response = await invoke(retrieval);
     const requested = response.output.filter(item => item.type === "function_call");
     if (!requested.length) break;
     if (executedTools.length + requested.length > 4) throw new AssistantError(502, "Câu hỏi cần quá nhiều bước tra cứu. Bạn chia nhỏ câu hỏi nhé.");
@@ -70,14 +84,14 @@ export async function runAssistant(request: ChatRequest, student: Student, signa
       try { args = JSON.parse(call.arguments); } catch { args = null; }
       const result = await tools.execute(call.name, args);
       signal.throwIfAborted();
+      if ("programs" in result) searches.set(input.length, result);
       input.push({ type: "function_call_output", call_id: call.call_id, output: JSON.stringify(result) });
-      if (result.duplicate) continue;
+      if ("duplicate" in result) continue;
       executedTools.push(call.name);
-      if (result.error || result.total === 0) {
+      if ("error" in result || ("total" in result && result.total === 0)) {
         needsCorrection = true;
         continue;
       }
-      if (call.name === "get_my_roadmap") roadmapChecked = true;
       if (args && typeof args === "object" && "moreLookups" in args && args.moreLookups === true) needsLookup = true;
     }
     if (needsCorrection && !correctionUsed) {
@@ -87,36 +101,37 @@ export async function runAssistant(request: ChatRequest, student: Student, signa
     if (!needsLookup || executedTools.length >= 4) break;
   }
   // Do not mistake a skipped tool call for missing roadmap data.
-  if (asksAboutRoadmap(request.message) && !roadmapChecked) {
+  if (asksAboutRoadmap(request.message) && !tools.roadmap.checked) {
     if (executedTools.length >= 4) throw new AssistantError(502, "Chưa tra được lộ trình trong giới hạn lượt này. Bạn thử hỏi riêng về lộ trình nhé.");
     signal.throwIfAborted();
     executedTools.push("get_my_roadmap");
-    await tools.execute("get_my_roadmap", { route: roadmapRoute(request.message) });
+    await tools.execute("get_my_roadmap", { route: roadmapRoute(request.message), detailLevel: "details" });
     signal.throwIfAborted();
   }
   // A separate request avoids combining Groq's tool use and structured outputs.
   // Cards are materialized from these records, never from model-authored scores.
-  const evidence = {
-    cycle: "2025", programs: [...tools.programs].map(([programRef, records]) => ({ programRef, records })),
-    milestoneSummary: { scope: "Các mốc lộ trình UniCompass đã tra cứu, không phải quy trình bắt buộc cho mọi trường", total: tools.milestones.size, completed: [...tools.milestones.values()].filter(m => m.status === "complete").length },
-    milestones: [...tools.milestones.values()], sources: [...tools.sources.values()]
-  };
-  const final = await invoke({
+  const schema = z.toJSONSchema(answerSchema);
+  const finalRequest = (evidence: Evidence): ResponseCreateParamsNonStreaming => ({
     ...base,
-    instructions: `${guidance}\n${structuredInstructions}\nChỉ trả JSON theo schema. Mỗi đoạn nói về tuyển sinh phải có sourceIds từ bằng chứng. Nếu không có bằng chứng, giải thích giới hạn hoặc hỏi lại với sourceIds rỗng. programRefs/milestoneIds chỉ chứa tham chiếu trong bằng chứng. Không tạo URL trong văn bản. Không nhắc số điểm hoặc ngày tháng khác dữ liệu.`,
+    instructions: `${guidance}\n${structuredInstructions}
+Chỉ trả JSON theo schema. Mỗi đoạn nói về tuyển sinh phải có sourceIds từ bằng chứng. Nếu không có bằng chứng, giải thích giới hạn hoặc hỏi lại với sourceIds rỗng. programRefs/milestoneIds chỉ chứa tham chiếu trong bằng chứng. Không tạo URL trong văn bản. Không nhắc số điểm hoặc ngày tháng khác dữ liệu.
+Đọc notes theo noteId của từng phương thức. Nếu searchSummary.partial=true, nêu tổng số kết quả, nói rõ chỉ hiển thị mẫu, chọn ví dụ từ mỗi trường có kết quả và gợi ý thu hẹp tìm kiếm.`,
     input: [...conversation, { role: "developer", content: JSON.stringify({ context: request.context, evidence }) }],
-    text: { format: { type: "json_schema", name: "admissions_answer", strict: true, schema: z.toJSONSchema(answerSchema) } }
+    text: { format: { type: "json_schema", name: "admissions_answer", strict: true, schema } }
   });
+  const evidence = buildEvidence(tools, e => fits(finalRequest(e)));
+  const final = await invoke(finalRequest(evidence));
   let answer: z.infer<typeof answerSchema>;
   try { answer = answerSchema.parse(JSON.parse(final.output_text)); } catch { throw new AssistantError(502, "Câu trả lời chưa đúng định dạng. Bạn thử lại nhé."); }
-  for (const id of answer.sections.flatMap(s => s.sourceIds)) if (!tools.sources.has(id)) throw new AssistantError(502, "Chưa kiểm chứng được nguồn của câu trả lời. Bạn thử lại nhé.");
-  if (answer.programRefs.some(id => !tools.programs.has(id)) || answer.milestoneIds.some(id => !tools.milestones.has(id))) throw new AssistantError(502, "Chưa kiểm chứng được chương trình hoặc mốc được đề xuất.");
+  const visiblePrograms = new Set(evidence.programs.map(p => p.programRef));
+  const visibleSources = new Set(evidence.sources.map(s => s.id));
+  if (answer.programRefs.some(id => !visiblePrograms.has(id)) || answer.milestoneIds.some(id => !tools.milestones.has(id))) throw new AssistantError(502, "Chưa kiểm chứng được chương trình hoặc mốc được đề xuất.");
   const programCards = [...new Set(answer.programRefs)].map(programRef => ({ programRef, records: tools.programs.get(programRef)! }));
   const milestoneCards = [...new Set(answer.milestoneIds)].map(id => tools.milestones.get(id)!);
   const sourceIds = new Set([...answer.sections.flatMap(s => s.sourceIds), ...programCards.flatMap(p => p.records.map(r => r.sourceId)), ...milestoneCards.flatMap(m => m.sourceIds)]);
-  if ([...sourceIds].some(id => !tools.sources.has(id))) throw new AssistantError(502, "Dữ liệu thiếu nguồn kiểm chứng.");
+  if ([...sourceIds].some(id => !visibleSources.has(id))) throw new AssistantError(502, "Dữ liệu thiếu nguồn kiểm chứng.");
   return {
-    answer: { sections: answer.sections, programs: programCards, milestones: milestoneCards, sources: [...sourceIds].flatMap(id => tools.sources.has(id) ? [tools.sources.get(id)!] : []), cycle: "2025" },
+    answer: { sections: answer.sections, programs: programCards, milestones: milestoneCards, sources: [...sourceIds].map(id => tools.sources.get(id)!), cycle: "2025" },
     metrics: { calls, inputTokens, outputTokens, tools: executedTools }
   };
 }
